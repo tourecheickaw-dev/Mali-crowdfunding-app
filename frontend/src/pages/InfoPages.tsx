@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 
 // À MODIFIER : ton vrai e-mail de contact (et ton numéro WhatsApp si tu veux en mettre un).
 const CONTACT_EMAIL = 'demso.support@gmail.com'
-const UPDATED = '3 novembre 2026'
+const UPDATED = '5 décembre 2026'
 
 function Shell({ title, intro, children }: { title: string; intro?: string; children: ReactNode }) {
   useEffect(() => {
@@ -197,10 +197,10 @@ export function LegalNotice() {
       <Block title="Directeur de la publication">
         <p>Cheick Abdoul Wahab Touré</p>
       </Block>
-      <Block title="Hébergement">
+    <Block title="Hébergement">
         <p>
-          Amazon Web Services EMEA SARL — région Europe (Paris). Le site est diffusé par un hébergeur de sites web
-          (à indiquer quand le choix sera fait).
+          Le site web (interface) est hébergé par <strong>Vercel Inc.</strong>, 440 N Barranca Ave #4133, Covina, CA 91723, États-Unis (https://vercel.com).
+          L’infrastructure serveur et les données sont hébergées par <strong>Amazon Web Services EMEA SARL</strong> — région Europe (Paris).
         </p>
       </Block>
     </Shell>
