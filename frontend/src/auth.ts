@@ -46,12 +46,9 @@ export const COUNTRIES = [
   { code: '+228', name: 'Togo' },
   { code: '+229', name: 'Bénin' },
   
-  { code: '+224', name: 'Guinée' },
-  { code: '+33', name: 'France' },
-  { code: '+32', name: 'Belgique' },
   { code: '+49', name: 'Allemagne' },
-  { code: '+44', name: 'Royaume-Uni' },
-  { code: '+1', name: 'États-Unis / Canada' },
+  
+  
 ] as const
 
 /** Transforme "70 12 34 56" + "+223" en "+22370123456". Renvoie null si le numéro est invalide. */
