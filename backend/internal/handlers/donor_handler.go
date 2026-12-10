@@ -2,9 +2,11 @@ package handlers
 
 import (
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tourecheickaw-dev/Mali-crowdfunding-app/internal/auth"
 	"github.com/tourecheickaw-dev/Mali-crowdfunding-app/internal/models"
 	"github.com/tourecheickaw-dev/Mali-crowdfunding-app/internal/service"
 )
@@ -24,10 +26,13 @@ func NewDonorHandler(donorService *service.DonorService, donationService *servic
 // TEMPORARY, for local testing only: the header is forgeable, so disabled
 // unless dev mode is enabled. To be replaced with actual donor verification (OTP, Wave, or Orange).
 func currentDonorID(c *gin.Context) string {
-	if !devEnabled() {
-		return ""
+	if id, ok := auth.UserID(c); ok {
+		return id
 	}
-	return c.GetHeader("X-Dev-Donor-ID")
+	if os.Getenv("DEV_AUTH") == "true" {
+		return c.GetHeader("X-Dev-Donor-ID")
+	}
+	return ""
 }
 
 // donorProfile: the donor sees THEIR own data, never someone else's.

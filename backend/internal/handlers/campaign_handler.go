@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tourecheickaw-dev/Mali-crowdfunding-app/internal/auth"
 	"github.com/tourecheickaw-dev/Mali-crowdfunding-app/internal/models"
 	"github.com/tourecheickaw-dev/Mali-crowdfunding-app/internal/service"
 )
@@ -111,10 +112,13 @@ func (h *CampaignHandler) ListPublic(c *gin.Context) {
 // TEMPORARY, for local testing only: it reads a header that anyone can forge,
 // so it is disabled unless DEV_AUTH=true. Must be replaced by real authentication (Cognito) before deployment.
 func currentOrganizerID(c *gin.Context) string {
-	if os.Getenv("DEV_AUTH") != "true" {
-		return ""
+	if id, ok := auth.UserID(c); ok {
+		return id
 	}
-	return c.GetHeader("X-Dev-Organizer-ID")
+	if os.Getenv("DEV_AUTH") == "true" {
+		return c.GetHeader("X-Dev-Organizer-ID")
+	}
+	return ""
 }
 
 // ListMine returns the campaigns of the connected organizer.

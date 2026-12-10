@@ -9,6 +9,7 @@ import (
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
+	"github.com/tourecheickaw-dev/Mali-crowdfunding-app/internal/auth"
 	"github.com/tourecheickaw-dev/Mali-crowdfunding-app/internal/db"
 	"github.com/tourecheickaw-dev/Mali-crowdfunding-app/internal/handlers"
 	"github.com/tourecheickaw-dev/Mali-crowdfunding-app/internal/repository"
@@ -21,18 +22,35 @@ func main() {
 	// and variables come from the AWS configuration, so the error is ignored.
 	_ = godotenv.Load()
 
-	// Development mode: SIMULATED authentication and transfers. Local only.
+	// Development mode: SIMULATED transfers, and the X-Dev-* headers are accepted
+	// when no real login token is sent. Local only.
 	devAuth := os.Getenv("DEV_AUTH") == "true"
 	if devAuth {
 		if os.Getenv("APP_ENV") == "production" {
 			log.Fatal("DEV_AUTH must never be enabled in production")
 		}
-		log.Println("WARNING: DEV_AUTH mode active (simulated authentication and transfers). Local only.")
+		log.Println("WARNING: DEV_AUTH mode active (simulated transfers, dev headers accepted). Local only.")
 	}
 
 	region := os.Getenv("AWS_REGION")
 	if region == "" {
 		region = "eu-west-1"
+	}
+
+	// Real authentication: verification of the Cognito login token.
+	var verifier *auth.Verifier
+	if poolID := os.Getenv("COGNITO_USER_POOL_ID"); poolID != "" {
+		cognitoRegion := os.Getenv("COGNITO_REGION")
+		if cognitoRegion == "" {
+			cognitoRegion = region
+		}
+		v, err := auth.NewVerifier(cognitoRegion, poolID, os.Getenv("COGNITO_CLIENT_ID"))
+		if err != nil {
+			log.Fatalf("Cognito configuration invalid: %v", err)
+		}
+		verifier = v
+	} else if !devAuth {
+		log.Fatal("COGNITO_USER_POOL_ID, COGNITO_CLIENT_ID and COGNITO_REGION are required (or DEV_AUTH=true for local tests)")
 	}
 
 	database, err := db.InitDynamoDB(ctx, region)
@@ -49,7 +67,8 @@ func main() {
 	organiserRepo := repository.NewOrganizerRepository(client, "organizers")
 	payoutRepo := repository.NewPayoutAccountRepository(client, "payout_accounts")
 
-	// Transfer provider: simulated in dev, otherwise refuses everything until an aggregator is plugged in.
+	// Transfer provider: simulated in dev, otherwise refuses
+	// everything until an aggregator is plugged in.
 	var payoutProvider service.PayoutProvider = service.NoPayoutProvider{}
 	if devAuth {
 		payoutProvider = service.DevPayoutProvider{}
@@ -75,10 +94,18 @@ func main() {
 	historyHandler := handlers.NewDonationHistoryHandler(campaignService, donationService)
 	donorHandler := handlers.NewDonorHandler(donorService, donationService)
 	commentHandler := handlers.NewCommentHandler(campaignService, donationService)
+	meHandler := handlers.NewMeHandler(organiserService)
+
+	// Allowed web origins: local dev, plus the real site once deployed
+	// (FRONTEND_ORIGIN=https://demso.app).
+	origins := []string{"http://localhost:5173"}
+	if o := os.Getenv("FRONTEND_ORIGIN"); o != "" {
+		origins = append(origins, o)
+	}
 
 	router := gin.Default()
 	router.Use(cors.New(cors.Config{
-		AllowOrigins: []string{"http://localhost:5173"},
+		AllowOrigins: origins,
 		AllowMethods: []string{"GET", "POST", "PUT", "DELETE"},
 		AllowHeaders: []string{"Content-Type", "Authorization", "X-Dev-Organizer-ID", "X-Dev-Donor-ID"},
 	}))
@@ -88,6 +115,27 @@ func main() {
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
 		c.Next()
 	})
+
+	// Login check for the /me routes.
+	// - Production: a valid Cognito token is mandatory.
+	// - DEV_AUTH only: a request WITHOUT token goes through (dev headers),
+	//   but a request WITH a token is still verified.
+	var requireLogin gin.HandlerFunc
+	switch {
+	case verifier != nil && devAuth:
+		real := verifier.Middleware()
+		requireLogin = func(c *gin.Context) {
+			if c.GetHeader("Authorization") == "" {
+				c.Next()
+				return
+			}
+			real(c)
+		}
+	case verifier != nil:
+		requireLogin = verifier.Middleware()
+	default: // dev without Cognito configured
+		requireLogin = func(c *gin.Context) { c.Next() }
+	}
 
 	// Public routes
 	router.GET("/", func(c *gin.Context) {
@@ -102,9 +150,12 @@ func main() {
 	router.POST("/donations", donationHandler.Create)
 	router.POST("/organizers", organizerHandler.Register) // closed outside dev mode
 
-	// Connected organizer routes (401 until authentication is implemented)
-	me := router.Group("/me")
+	// Connected user routes: 401 without a valid login token.
+	// The organizer profile is created automatically on the first request.
+	me := router.Group("/me", requireLogin, meHandler.EnsureProfile())
 	{
+		me.GET("/profile", meHandler.GetProfile)
+		me.PUT("/profile", meHandler.UpdateProfile)
 		me.POST("/campaigns", campaignHandler.Create)
 		me.GET("/campaigns", campaignHandler.ListMine)
 		me.POST("/campaigns/:id/media", mediaHandler.Attach)
