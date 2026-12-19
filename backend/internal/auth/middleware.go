@@ -3,6 +3,7 @@ package auth
 import (
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -10,6 +11,8 @@ import (
 const (
 	ctxUserID = "auth.user_id"
 	ctxPhone  = "auth.phone"
+
+	ctxAuthTime = "auth.auth_time"
 )
 
 // Middleware requires a valid Cognito token in the "Authorization: Bearer ..." header.
@@ -28,6 +31,7 @@ func (v *Verifier) Middleware() gin.HandlerFunc {
 		}
 		c.Set(ctxUserID, claims.Sub)
 		c.Set(ctxPhone, claims.Phone)
+		c.Set(ctxAuthTime, claims.AuthTime)
 		c.Next()
 	}
 }
@@ -44,4 +48,32 @@ func Phone(c *gin.Context) string {
 	v, _ := c.Get(ctxPhone)
 	s, _ := v.(string)
 	return s
+}
+
+// RequireRecentLogin protects sensitive actions (adding or changing a payout
+// account...). It lets the request through only if the user entered their PIN less
+// than maxAge ago. Otherwise: 403 with the "recent_login_required" code, and the
+// site prompts for the PIN again and retries. Place AFTER Middleware().
+//
+// allowDev (in DEV_AUTH mode only) lets a request without a token through, i.e.
+// local tests with the X-Dev-Organizer-ID header. A request WITH a token is always
+// checked.
+func (v *Verifier) RequireRecentLogin(maxAge time.Duration, allowDev bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if _, hasToken := UserID(c); !hasToken && allowDev {
+			c.Next()
+			return
+		}
+		raw, _ := c.Get(ctxAuthTime)
+		secs, _ := raw.(int64)
+		age := v.now().Sub(time.Unix(secs, 0))
+		if secs <= 0 || age > maxAge || age < -clockLeeway {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+				"error": "please confirm your PIN again",
+				"code":  "recent_login_required",
+			})
+			return
+		}
+		c.Next()
+	}
 }

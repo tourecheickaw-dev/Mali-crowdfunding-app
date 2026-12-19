@@ -223,3 +223,28 @@ export function finishPinReset(phone: string, code: string, newPin: string): Pro
     }
   })
 }
+
+/**
+- Prompts for the PIN again for a sensitive action (payout account...).
+- Creates a brand-new session: the server then sees that the PIN was just entered.
+ */
+export function reauthenticate(pin: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    try {
+      const user = needPool().getCurrentUser()
+      if (!user) return reject(new AuthError('NotAuthorizedException', 'Reconnecte-toi pour continuer.'))
+      const details = new AuthenticationDetails({ Username: user.getUsername(), Password: pin })
+      user.authenticateUser(details, {
+        onSuccess: () => resolve(),
+        onFailure: (err) => {
+          const e = toAuthError(err)
+          reject(e.code === 'NotAuthorizedException' ? new AuthError(e.code, 'PIN incorrect.') : e)
+        },
+        newPasswordRequired: () => reject(new AuthError('NewPasswordRequired', 'Action impossible. Contacte-nous.')),
+        mfaRequired: () => reject(new AuthError('MfaRequired', 'Action impossible. Contacte-nous.')),
+      })
+    } catch (e) {
+      reject(toAuthError(e))
+    }
+  })
+}

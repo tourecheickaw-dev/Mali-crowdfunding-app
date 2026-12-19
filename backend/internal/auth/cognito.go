@@ -4,7 +4,6 @@
 // keys of your user pool (JWKS) once, keeps them in memory, and verifies the
 // token signature itself. No external dependencies: only the Go standard
 // library.
-
 package auth
 
 import (
@@ -28,6 +27,11 @@ import (
 type Claims struct {
 	Sub   string // unique and permanent identifier of the person in Cognito
 	Phone string // phone number in +223... format, empty if absent
+
+	// AuthTime is the time when the person last entered their PIN
+	// (Unix seconds). A simple automatic session refresh does not
+	// change it: only a real new PIN updates it. 0 if absent.
+	AuthTime int64
 }
 
 var (
@@ -123,6 +127,7 @@ func (v *Verifier) Verify(ctx context.Context, token string) (*Claims, error) {
 		Exp      int64           `json:"exp"`
 		Nbf      int64           `json:"nbf"`
 		Phone    string          `json:"phone_number"`
+		AuthTime int64           `json:"auth_time"`
 	}
 	if err := decodeSegment(parts[1], &c); err != nil {
 		return nil, ErrInvalidToken
@@ -138,7 +143,7 @@ func (v *Verifier) Verify(ctx context.Context, token string) (*Claims, error) {
 	if c.Nbf != 0 && now.Add(clockLeeway).Before(time.Unix(c.Nbf, 0)) {
 		return nil, ErrInvalidToken
 	}
-	return &Claims{Sub: c.Sub, Phone: c.Phone}, nil
+	return &Claims{Sub: c.Sub, Phone: c.Phone, AuthTime: c.AuthTime}, nil
 }
 
 func audienceMatches(raw json.RawMessage, want string) bool {

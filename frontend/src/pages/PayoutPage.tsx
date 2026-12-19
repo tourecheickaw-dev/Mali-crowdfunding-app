@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from '../api'
+import { useStepUp } from '../components/StepUp'
 import { PAYOUT_TYPES, UEMOA_COUNTRIES } from '../constants'
 import { maskNumber } from '../format'
 import type { PayoutAccount } from '../types'
@@ -31,6 +32,10 @@ export default function PayoutPage() {
   const [country, setCountry] = useState('ML')
   const [saving, setSaving] = useState(false)
 
+  // If the server requires the PIN (sensitive action), the {dialog} modal opens
+  // and the action is automatically retried.
+  const { run, dialog } = useStepUp()
+
   const load = useCallback(() => {
     api<PayoutAccount[]>('/me/payout-accounts')
       .then(setAccounts)
@@ -41,7 +46,7 @@ export default function PayoutPage() {
     load()
   }, [load])
 
-  // Une banque n'est possible qu'après un compte mobile money
+  // A bank account is only allowed after a mobile money account
   const hasMobile = !!accounts?.some((a) => a.type !== 'bank')
 
   async function activate(a: PayoutAccount) {
@@ -52,7 +57,7 @@ export default function PayoutPage() {
     setBusyId(a.id)
     setError('')
     try {
-      await api(`/me/payout-accounts/${a.id}/activate`, { method: 'POST' })
+      await run(() => api(`/me/payout-accounts/${a.id}/activate`, { method: 'POST' }))
       load()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Erreur')
@@ -76,16 +81,18 @@ export default function PayoutPage() {
     if (isBank && clean.length < 8) return setError('Numéro de compte trop court.')
     setSaving(true)
     try {
-      await api('/me/payout-accounts', {
-        method: 'POST',
-        body: JSON.stringify({
-          type,
-          account_name: name.trim(),
-          account_number: clean,
-          bank_name: isBank ? bankName.trim() : '',
-          country,
+      await run(() =>
+        api('/me/payout-accounts', {
+          method: 'POST',
+          body: JSON.stringify({
+            type,
+            account_name: name.trim(),
+            account_number: clean,
+            bank_name: isBank ? bankName.trim() : '',
+            country,
+          }),
         }),
-      })
+      )
       setType('')
       setName('')
       setNumber('')
@@ -104,13 +111,6 @@ export default function PayoutPage() {
       <h1 className="text-3xl font-extrabold text-gray-900">Mes comptes de paiement</h1>
       <p className="mt-1 text-gray-600">Un seul compte reçoit les dons à la fois : le compte actif.</p>
 
-      {import.meta.env.DEV && (
-        <p className="mt-4 rounded-2xl bg-amber-50 p-3 text-sm text-amber-800">
-          Mode test : la vérification de sécurité pour changer de compte (code, délai de 24 à 48 h) n'est pas
-          encore active.
-        </p>
-      )}
-
       {error && <p className="mt-4 text-red-600">{error}</p>}
       {!accounts && !error && <p className="mt-6 text-gray-500">Chargement…</p>}
 
@@ -120,9 +120,7 @@ export default function PayoutPage() {
           return (
             <div
               key={a.id}
-              className={`rounded-2xl border-2 bg-white p-5 ${
-                a.is_active ? 'border-brand-500' : 'border-gray-200'
-              }`}
+              className={`rounded-2xl border-2 bg-white p-5 ${a.is_active ? 'border-brand-500' : 'border-gray-200'}`}
             >
               <div className="flex items-center gap-3">
                 {logo && (
@@ -186,22 +184,16 @@ export default function PayoutPage() {
                   key={p.value}
                   disabled={locked}
                   onClick={() => setType(p.value)}
-                  className={`rounded-2xl border-2 p-3 font-medium disabled:cursor-not-allowed disabled:opacity-50 ${
-                    type === p.value ? 'border-brand-600 bg-brand-50' : 'border-gray-200'
-                  }`}
+                  className={`rounded-2xl border-2 p-3 font-medium disabled:cursor-not-allowed disabled:opacity-50 ${type === p.value ? 'border-brand-600 bg-brand-50' : 'border-gray-200'}`}
                 >
                   {p.label}
                 </button>
               )
             })}
           </div>
-
           {!hasMobile && (
-            <p className="text-sm text-gray-600">
-              Pour ajouter un compte bancaire, ajoute d'abord un compte mobile money.
-            </p>
+            <p className="text-sm text-gray-600">Pour ajouter un compte bancaire, ajoute d'abord un compte mobile money.</p>
           )}
-
           {type && (
             <>
               <input
@@ -214,8 +206,8 @@ export default function PayoutPage() {
               {type === 'bank' && (
                 <>
                   <p className="text-sm text-gray-600">
-                    Écris le nom comme sur le document de ta banque. Il doit correspondre à celui de ton compte
-                    mobile money.
+                    Écris le nom comme sur le document de ta banque. Il doit correspondre à celui de ton compte mobile
+                    money.
                   </p>
                   <input
                     value={bankName}
@@ -241,7 +233,6 @@ export default function PayoutPage() {
               </select>
             </>
           )}
-
           <div className="flex gap-3">
             <button
               disabled={saving}
@@ -259,6 +250,8 @@ export default function PayoutPage() {
           </div>
         </form>
       )}
+
+      {dialog}
     </div>
   )
 }

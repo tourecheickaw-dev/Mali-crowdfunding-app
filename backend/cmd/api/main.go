@@ -5,6 +5,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
@@ -90,6 +91,23 @@ func main() {
 	mediaHandler := handlers.NewMediaHandler(mediaService, campaignService)
 	organizerHandler := handlers.NewOrganizerHandler(organiserService)
 	payoutHandler := handlers.NewPayoutAccountHandler(payoutService)
+
+	// Security alerts by SMS (payout account change).
+	// - Locally: the message is only printed in the terminal (nothing is sent).
+	// - SMS_ALERTS=true: real SMS through Amazon SNS.
+	var notifier service.Notifier = service.LogNotifier{}
+	if os.Getenv("SMS_ALERTS") == "true" {
+		smsRegion := os.Getenv("SNS_REGION")
+		if smsRegion == "" {
+			smsRegion = region
+		}
+		n, err := service.NewSNSNotifier(ctx, smsRegion)
+		if err != nil {
+			log.Fatalf("SMS alerts enabled but SNS is not available: %v", err)
+		}
+		notifier = n
+	}
+	payoutHandler.SetNotifier(notifier)
 	donationHandler := handlers.NewDonationHandler(donationService, donorService)
 	historyHandler := handlers.NewDonationHistoryHandler(campaignService, donationService)
 	donorHandler := handlers.NewDonorHandler(donorService, donationService)
@@ -137,6 +155,14 @@ func main() {
 		requireLogin = func(c *gin.Context) { c.Next() }
 	}
 
+	// Sensitive actions (payout accounts): the person must have typed their PIN
+	// less than 5 minutes ago, otherwise 403 "recent_login_required" and the site
+	// asks for the PIN again.
+	var recentLogin gin.HandlerFunc = func(c *gin.Context) { c.Next() } // only possible in dev without Cognito
+	if verifier != nil {
+		recentLogin = verifier.RequireRecentLogin(5*time.Minute, devAuth)
+	}
+
 	// Public routes
 	router.GET("/", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"message": "Welcome to the Demso API!"})
@@ -162,8 +188,8 @@ func main() {
 		me.PUT("/campaigns/:id/media/:mediaID/cover", mediaHandler.SetCover)
 		me.DELETE("/campaigns/:id/media/:mediaID", mediaHandler.Delete)
 		me.GET("/payout-accounts", payoutHandler.List)
-		me.POST("/payout-accounts", payoutHandler.Add)
-		me.POST("/payout-accounts/:id/activate", payoutHandler.SetActive)
+		me.POST("/payout-accounts", recentLogin, payoutHandler.Add)
+		me.POST("/payout-accounts/:id/activate", recentLogin, payoutHandler.SetActive)
 		me.GET("/donor", donorHandler.GetProfile)
 		me.GET("/donations", donorHandler.ListDonations)
 		me.PUT("/donor/photo", donorHandler.SetPhoto)

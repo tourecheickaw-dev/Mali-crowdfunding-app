@@ -26,7 +26,7 @@ type fixture struct {
 	t      *testing.T
 	srv    *httptest.Server
 	v      *Verifier
-	keys   map[string]*rsa.PrivateKey // kid -> clé privée publiée dans le JWKS
+	keys   map[string]*rsa.PrivateKey // kid -> private key published in JWKS
 	hits   atomic.Int32
 	down   atomic.Bool
 	now    time.Time
@@ -121,23 +121,23 @@ func TestRejects(t *testing.T) {
 	good := f.sign("kid1", f.claims(nil))
 	parts := strings.Split(good, ".")
 
-	// jeton falsifié : charge utile modifiée avec l'ancienne signature
+	// forged token: modified payload with the old signature
 	forgedPayload, _ := json.Marshal(f.claims(func(m map[string]any) { m["sub"] = "someone-else" }))
 	tampered := parts[0] + "." + b64(forgedPayload) + "." + parts[2]
 
-	// alg "none"
+	// "none" alg
 	noneHdr, _ := json.Marshal(map[string]string{"alg": "none", "kid": "kid1"})
 	pl, _ := json.Marshal(f.claims(nil))
 	none := b64(noneHdr) + "." + b64(pl) + "."
 
-	// confusion RS256 -> HS256 : signé en HMAC avec la clé publique comme secret
+	// RS256 -> HS256 confusion: signed with HMAC using the public key as secret
 	hsHdr, _ := json.Marshal(map[string]string{"alg": "HS256", "kid": "kid1"})
 	signing := b64(hsHdr) + "." + b64(pl)
 	mac := hmac.New(sha256.New, f.keys["kid1"].N.Bytes())
 	mac.Write([]byte(signing))
 	hs := signing + "." + b64(mac.Sum(nil))
 
-	// signé par une autre clé, mais avec le "kid" connu
+	// signed with another key, but with a known "kid"
 	other, _ := rsa.GenerateKey(rand.Reader, 2048)
 	hdr, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": "kid1"})
 	s2 := b64(hdr) + "." + b64(pl)
@@ -205,7 +205,7 @@ func TestCachesKeys(t *testing.T) {
 
 func TestUnknownKidDoesNotHammerCognito(t *testing.T) {
 	f := newFixture(t)
-	_, _ = f.verify(f.sign("kid1", f.claims(nil))) // charge le cache (1 appel)
+	_, _ = f.verify(f.sign("kid1", f.claims(nil))) // load cache (1 call)
 	bogus := b64([]byte(`{"alg":"RS256","kid":"fake"}`))
 	for i := 0; i < 50; i++ {
 		_, _ = f.verify(bogus + "." + b64([]byte(`{}`)) + "." + b64([]byte("x")))
@@ -220,7 +220,7 @@ func TestKeyRotation(t *testing.T) {
 	if _, err := f.verify(f.sign("kid1", f.claims(nil))); err != nil {
 		t.Fatal(err)
 	}
-	f.addKey("kid2") // Cognito publie une nouvelle clé
+	f.addKey("kid2") // Cognito publishes a new key
 	f.now = f.now.Add(2 * time.Minute)
 	if _, err := f.verify(f.sign("kid2", f.claims(func(m map[string]any) { m["exp"] = f.now.Add(time.Hour).Unix() }))); err != nil {
 		t.Fatalf("new key must be picked up: %v", err)
@@ -233,7 +233,7 @@ func TestCognitoDownKeepsCachedKey(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.down.Store(true)
-	f.now = f.now.Add(2 * time.Hour) // cache périmé, Cognito en panne
+	f.now = f.now.Add(2 * time.Hour) // stale cache, Cognito down
 	tok := f.sign("kid1", f.claims(func(m map[string]any) { m["exp"] = f.now.Add(time.Hour).Unix() }))
 	if _, err := f.verify(tok); err != nil {
 		t.Fatalf("cached key must still work when Cognito is down: %v", err)
@@ -265,7 +265,7 @@ func TestMiddleware(t *testing.T) {
 		if authz != "" {
 			c.Request.Header.Set("Authorization", authz)
 		}
-		// Un en-tête de dev ne doit JAMAIS suffire à s'authentifier.
+		// A dev header must NEVER be enough to authenticate.
 		c.Request.Header.Set("X-Dev-Organizer-ID", "whatever")
 		mw(c)
 		return c, w
@@ -306,8 +306,70 @@ func TestColdStartOutageRecoversQuickly(t *testing.T) {
 		t.Fatal("must fail while Cognito is down and no key is cached")
 	}
 	f.down.Store(false)
-	f.now = f.now.Add(6 * time.Second) // pas besoin d'attendre 1 minute
+	f.now = f.now.Add(6 * time.Second) // no need to wait 1 minute
 	if _, err := f.verify(tok); err != nil {
 		t.Fatalf("must recover 6s after the outage: %v", err)
+	}
+}
+
+func TestRequireRecentLogin(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	f := newFixture(t)
+	login := f.v.Middleware()
+	recent := f.v.RequireRecentLogin(5*time.Minute, false)
+
+	run := func(claims map[string]any, mw gin.HandlerFunc, withToken bool) (*gin.Context, *httptest.ResponseRecorder) {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest("POST", "/me/payout-accounts", nil)
+		if withToken {
+			c.Request.Header.Set("Authorization", "Bearer "+f.sign("kid1", claims))
+			login(c)
+			if c.IsAborted() {
+				t.Fatalf("login middleware refused: %s", w.Body.String())
+			}
+		}
+		mw(c)
+		return c, w
+	}
+	at := func(d time.Duration) map[string]any {
+		return f.claims(func(m map[string]any) { m["auth_time"] = f.now.Add(d).Unix() })
+	}
+
+	// PIN entered 1 minute ago: accepted.
+	if c, w := run(at(-time.Minute), recent, true); c.IsAborted() {
+		t.Fatalf("fresh login blocked: %d %s", w.Code, w.Body.String())
+	}
+	// PIN entered 10 minutes ago, 3 days ago, never, or in the future: rejected with the right code.
+	cases := map[string]map[string]any{
+		"10 minutes ago": at(-10 * time.Minute),
+		"3 days ago":     at(-72 * time.Hour),
+		"no auth_time":   f.claims(nil),
+		"auth_time zero": f.claims(func(m map[string]any) { m["auth_time"] = 0 }),
+		"in the future":  at(2 * time.Hour),
+	}
+	for name, cl := range cases {
+		c, w := run(cl, recent, true)
+		if !c.IsAborted() || w.Code != http.StatusForbidden {
+			t.Errorf("%s: want 403, got aborted=%v status=%d", name, c.IsAborted(), w.Code)
+			continue
+		}
+		var body map[string]string
+		_ = json.Unmarshal(w.Body.Bytes(), &body)
+		if body["code"] != "recent_login_required" {
+			t.Errorf("%s: wrong code %q", name, body["code"])
+		}
+	}
+	// No token: rejected in production, allowed only in dev mode.
+	if c, _ := run(nil, recent, false); !c.IsAborted() {
+		t.Error("no token must be refused when allowDev=false")
+	}
+	dev := f.v.RequireRecentLogin(5*time.Minute, true)
+	if c, _ := run(nil, dev, false); c.IsAborted() {
+		t.Error("no token must pass when allowDev=true")
+	}
+	// Even in dev mode, a stale token is rejected.
+	if c, _ := run(at(-time.Hour), dev, true); !c.IsAborted() {
+		t.Error("stale token must be refused even in dev mode")
 	}
 }
